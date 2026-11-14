@@ -292,6 +292,7 @@ const ICON_PATHS = {
     'arrow-left': '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
     'web-fullscreen': '<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="5" y="8" width="14" height="8" rx="1"/>',
     fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 
 function resolveSongRowView() {
@@ -681,6 +682,62 @@ export function openShareCardModal(song) {
     });
 }
 
+export function positionFloatingMenu(trigger, panel, options = {}) {
+    if (!trigger || !panel) return;
+    const gap = Number.isFinite(options.gap) ? options.gap : 6;
+    const edge = Number.isFinite(options.edge) ? options.edge : 8;
+    const align = options.align === 'left' ? 'left' : 'right';
+
+    const prevVisibility = panel.style.visibility;
+    panel.style.position = 'fixed';
+    panel.style.visibility = 'hidden';
+    panel.style.top = '0px';
+    panel.style.left = '0px';
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+
+    const probe0 = panel.getBoundingClientRect();
+    const pw = probe0.width;
+    const ph = probe0.height;
+
+    panel.style.left = '100px';
+    const probe1 = panel.getBoundingClientRect();
+    const scaleX = ((probe1.left - probe0.left) / 100) || 1;
+
+    panel.style.left = '0px';
+    panel.style.top = '100px';
+    const probe2 = panel.getBoundingClientRect();
+    const scaleY = ((probe2.top - probe0.top) / 100) || 1;
+
+    panel.style.top = '0px';
+
+    const vpProbe = document.createElement('div');
+    vpProbe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;visibility:hidden;pointer-events:none';
+    document.body.appendChild(vpProbe);
+    const vpRect = vpProbe.getBoundingClientRect();
+    document.body.removeChild(vpProbe);
+    const vw = vpRect.right;
+    const vh = vpRect.bottom;
+
+    const rect = trigger.getBoundingClientRect();
+
+    let visualLeft = align === 'right' ? rect.right - pw : rect.left;
+    if (visualLeft < edge) visualLeft = edge;
+    if (visualLeft + pw > vw - edge) visualLeft = vw - pw - edge;
+    if (visualLeft < edge) visualLeft = edge;
+
+    let visualTop = rect.bottom + gap;
+    if (visualTop + ph > vh - edge) {
+        const above = rect.top - gap - ph;
+        if (above >= edge) visualTop = above;
+        else visualTop = Math.max(edge, vh - edge - ph);
+    }
+
+    panel.style.left = ((visualLeft - probe0.left) / scaleX) + 'px';
+    panel.style.top = ((visualTop - probe0.top) / scaleY) + 'px';
+    panel.style.visibility = prevVisibility || '';
+}
+
 export function closeAllMenus() {
     document.querySelectorAll('.song-menu.is-open').forEach((m) => {
         m.classList.remove('is-open');
@@ -688,6 +745,15 @@ export function closeAllMenus() {
         if (row) row.classList.remove('has-menu-open');
         const card = m.closest('.mv-card');
         if (card) card.classList.remove('has-menu-open');
+    });
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('scroll', () => {
+        if (document.querySelector('.song-menu.is-open')) closeAllMenus();
+    }, true);
+    window.addEventListener('resize', () => {
+        if (document.querySelector('.song-menu.is-open')) closeAllMenus();
     });
 }
 
@@ -1008,6 +1074,7 @@ export function SongRow(song, handlers = {}) {
         if (willOpen) {
             menuWrap.classList.add('is-open');
             row.classList.add('has-menu-open');
+            positionFloatingMenu(menuTrigger, menuPanel, { gap: 6, align: 'right' });
         }
     });
 
@@ -1037,16 +1104,45 @@ export function CollectionCard(item, handlers = {}) {
     }
 
     const menuPanel = el('div', { class: 'song-menu-panel' });
-    const openBtn = el('button', { class: 'song-menu-item' },
+    const playAllBtn = el('button', { class: 'song-menu-item' },
         icon('play', true),
-        el('span', { text: '查看详情' })
+        el('span', { text: '播放全部' })
     );
-    openBtn.addEventListener('click', (e) => {
+    playAllBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         closeAllMenus();
-        onOpen?.(item);
+        if (!ctx || !ctx.api || !ctx.player) {
+            onOpen?.(item);
+            return;
+        }
+        const kind = item._type;
+        if (kind !== 'playlist' && kind !== 'album') {
+            onOpen?.(item);
+            return;
+        }
+        const labelEl = playAllBtn.querySelector('span');
+        if (!labelEl) return;
+        const originalText = labelEl.textContent;
+        labelEl.textContent = '加载中…';
+        playAllBtn.disabled = true;
+        try {
+            const tracks = kind === 'playlist'
+                ? await ctx.api.playlist(item.id)
+                : await ctx.api.album(item.id);
+            if (!tracks || !tracks.length) {
+                Toast('暂无可播放的歌曲', 'warning', 1600);
+                return;
+            }
+            ctx.player.setQueue(tracks, 0, true);
+            Toast(`开始播放 ${tracks.length} 首`, 'success', 1600);
+        } catch (err) {
+            Toast(`播放失败：${err && err.message ? err.message : '未知错误'}`, 'danger', 2600);
+        } finally {
+            labelEl.textContent = originalText;
+            playAllBtn.disabled = false;
+        }
     });
-    menuPanel.appendChild(openBtn);
+    menuPanel.appendChild(playAllBtn);
 
     if (item.id) {
         const copyBtn = el('button', { class: 'song-menu-item' },
@@ -1116,6 +1212,7 @@ export function CollectionCard(item, handlers = {}) {
         closeAllMenus();
         if (willOpen) {
             menuWrap.classList.add('is-open');
+            positionFloatingMenu(menuTrigger, menuPanel, { gap: 6, align: 'right' });
         }
     });
 
@@ -1271,6 +1368,7 @@ export function MvCard(item, handlers = {}) {
         if (willOpen) {
             menuWrap.classList.add('is-open');
             card.classList.add('has-menu-open');
+            positionFloatingMenu(menuTrigger, menuPanel, { gap: 6, align: 'right' });
         }
     });
 
