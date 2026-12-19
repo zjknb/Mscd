@@ -32,7 +32,6 @@ function createInitialState() {
         search: {
             keyword: '',
             type: '1',
-            page: 1,
             total: 0,
             results: [],
             selected: new Set(),
@@ -53,11 +52,9 @@ function createInitialState() {
             error: null,
         },
 
-        queuePage: 1,
         queueSearch: '',
 
         downloads: [],
-        downloadsPage: 1,
         downloadsSearch: '',
 
         selection: [],
@@ -121,11 +118,11 @@ function createInitialState() {
 
         settings: {
             themeId: '',
+            themeSettings: {},
             quality: config.quality.default,
             downloadQuality: config.quality.download,
             concurrency: config.download.concurrency,
             retry: config.download.retry,
-            perPage: config.ui.perPage,
             withLyric: false,
             playProxy: false,
             downloadProxy: false,
@@ -156,8 +153,10 @@ function createInitialState() {
             namingFormat: '{title} - {artist}',
             batchFilenameSeq: false,
             batchFilenameSeqFormat: '(n)',
+            batchFilenameSeqStart: 1,
             batchCategory: 'none',
             lyricSaveMode: 'same',
+            lyricTranslationMode: 'inline',
             songView: 'tile',
             mvQuality: 1080,
             sidebarWidth: 260,
@@ -218,6 +217,8 @@ function loadPersisted(state) {
             }
             delete s.accentColor;
             if (s.themeColor !== undefined) s.themeColor = migrateThemeColor(s.themeColor);
+            delete s.perPage;
+            delete s.songListMode;
             Object.assign(state.settings, s);
         }
 

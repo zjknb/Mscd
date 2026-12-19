@@ -11,7 +11,6 @@ import {
     EmptyState,
     LoadingState,
     ErrorState,
-    Pagination,
     Toast,
     confirmDialog,
     openModal,
@@ -28,8 +27,13 @@ import { getFieldsForView, buildFilterContext, evaluate, treeHasDynamicField } f
 import { getWikiFetcher, collectWikiOptions } from './wiki.js';
 import { openFilterEditor } from './filter-editor.js';
 import { attachListGestures } from './list-gestures.js';
+import { mountVirtualSongs as mountVirtualList } from './virtual-list.js';
 import { MosaicView } from './mosaic-view.js';
 import { getAllTracks, buildHistoryIndex, collectHistoryPaths } from './history.js';
+
+function mountVirtualSongs(list, items, renderItem, options) {
+    return mountVirtualList(list, items, renderItem, { selectionSource: () => store.get().selection, ...options });
+}
 
 function hexToRgb(hex) {
     let h = String(hex || '').replace('#', '');
@@ -68,6 +72,29 @@ function matchSearch(song, keyword) {
     const artist = (song.artist || '').toLowerCase();
     const album = (song.album || '').toLowerCase();
     return title.includes(q) || artist.includes(q) || album.includes(q);
+}
+
+const BATCH_ZIP_WARN_LIMIT = 50;
+
+function isMobileUA() {
+    return /Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(navigator.userAgent || '');
+}
+
+function normalizeSeqStart(value) {
+    const n = Math.floor(Number(value));
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
+async function confirmLargeZipBatch(count) {
+    if (!Number.isFinite(count) || count <= BATCH_ZIP_WARN_LIMIT) return true;
+    if (store.get().settings.downloadMode === 'stream') return true;
+    const tip = isMobileUA()
+        ? '建议使用电脑浏览器，并选择流式下载模式直接下载'
+        : '建议选择流式下载模式直接下载';
+    return confirmDialog(
+        `歌曲数量过多（${count} 个），可能导致打包失败。${tip}。是否仍要继续？`,
+        { title: '批量下载提醒' }
+    );
 }
 
 export async function runWikiForTracks(ctx, tracks, options = {}) {
@@ -954,6 +981,7 @@ async function startSingleDownload(song, quality, ctx) {
     }
     try {
         if (expanded.length >= 2) {
+            if (!(await confirmLargeZipBatch(expanded.length))) return;
             if (mode === 'stream') {
                 await downloader.downloadBatchToDisk([song], quality);
             } else {
@@ -1070,7 +1098,7 @@ export function SearchView(ctx) {
             const cur = store.get().search;
             if (!cur.detail) return;
             store.update({
-                search: { ...cur, detail: { ...cur.detail, view: 'mvs', mvsPage: 1 } },
+                search: { ...cur, detail: { ...cur.detail, view: 'mvs' } },
             });
         });
         mvsHeader.appendChild(mvsAllBtn);
@@ -1105,7 +1133,7 @@ export function SearchView(ctx) {
             const cur = store.get().search;
             if (!cur.detail) return;
             store.update({
-                search: { ...cur, detail: { ...cur.detail, view: 'songs', hotSongsPage: 1 } },
+                search: { ...cur, detail: { ...cur.detail, view: 'songs' } },
             });
         });
         songsHeader.appendChild(songsAllBtn);
@@ -1134,7 +1162,7 @@ export function SearchView(ctx) {
             const cur = store.get().search;
             if (!cur.detail) return;
             store.update({
-                search: { ...cur, detail: { ...cur.detail, view: 'albums', albumsPage: 1 } },
+                search: { ...cur, detail: { ...cur.detail, view: 'albums' } },
             });
         });
         albumsHeader.appendChild(albumsAllBtn);
@@ -1163,13 +1191,8 @@ export function SearchView(ctx) {
             return;
         }
 
-        const perPage = store.get().settings.perPage;
-        const totalPages = Math.max(1, Math.ceil(all.length / perPage));
-        const page = Math.min(Math.max(1, detail.hotSongsPage || 1), totalPages);
-        const start = (page - 1) * perPage;
-        const slice = all.slice(start, start + perPage);
 
-        store.setVisibleTracks(slice);
+        store.setVisibleTracks(all);
         store.setAllTracks(all);
         store.setFilteredTracks(all);
 
@@ -1191,24 +1214,9 @@ export function SearchView(ctx) {
 
         const list = el('div', { class: 'song-list' });
         maybeAddDetailHeader(list);
-        for (const song of slice) {
-            list.appendChild(SongRow(song, songRowHandlers(song, ctx)));
-        }
+        mountVirtualSongs(list, all, (song) => SongRow(song, songRowHandlers(song, ctx)));
         root.appendChild(list);
 
-        if (totalPages > 1) {
-            root.appendChild(Pagination({
-                page,
-                totalPages,
-                onPage: (p) => {
-                    const cur = store.get().search;
-                    if (!cur.detail) return;
-                    store.update({
-                        search: { ...cur, detail: { ...cur.detail, hotSongsPage: p } },
-                    });
-                },
-            }));
-        }
     }
 
     function renderArtistAlbums(detail) {
@@ -1219,11 +1227,6 @@ export function SearchView(ctx) {
             return;
         }
 
-        const perPage = store.get().settings.perPage;
-        const totalPages = Math.max(1, Math.ceil(all.length / perPage));
-        const page = Math.min(Math.max(1, detail.albumsPage || 1), totalPages);
-        const start = (page - 1) * perPage;
-        const slice = all.slice(start, start + perPage);
 
         store.setVisibleTracks([]);
         store.setAllTracks([]);
@@ -1246,27 +1249,12 @@ export function SearchView(ctx) {
         root.appendChild(header);
 
         const list = el('div', { class: 'song-list song-list--album' });
-        for (const album of slice) {
-            list.appendChild(CollectionCard(album, {
+        mountVirtualSongs(list, all, (album) => CollectionCard(album, {
                 onOpen: () => openDetail('album', collectionMeta(album)),
                 ctx,
-            }));
-        }
+        }), { selectable: false });
         root.appendChild(list);
 
-        if (totalPages > 1) {
-            root.appendChild(Pagination({
-                page,
-                totalPages,
-                onPage: (p) => {
-                    const cur = store.get().search;
-                    if (!cur.detail) return;
-                    store.update({
-                        search: { ...cur, detail: { ...cur.detail, albumsPage: p } },
-                    });
-                },
-            }));
-        }
     }
 
     function renderArtistMvs(detail) {
@@ -1277,11 +1265,6 @@ export function SearchView(ctx) {
             return;
         }
 
-        const perPage = store.get().settings.perPage;
-        const totalPages = Math.max(1, Math.ceil(all.length / perPage));
-        const page = Math.min(Math.max(1, detail.mvsPage || 1), totalPages);
-        const start = (page - 1) * perPage;
-        const slice = all.slice(start, start + perPage);
 
         store.setVisibleTracks([]);
         store.setAllTracks([]);
@@ -1304,8 +1287,7 @@ export function SearchView(ctx) {
         root.appendChild(header);
 
         const list = el('div', { class: 'song-list song-list--mv' });
-        for (const mv of slice) {
-            list.appendChild(MvCard(mv, {
+        mountVirtualSongs(list, all, (mv) => MvCard(mv, {
                 ctx,
                 onOpen: () => {
                     const hash = '#/mv/' + encodeURIComponent(mv.id);
@@ -1313,23 +1295,9 @@ export function SearchView(ctx) {
                         window.location.hash = hash;
                     }
                 },
-            }));
-        }
+        }), { selectable: false });
         root.appendChild(list);
 
-        if (totalPages > 1) {
-            root.appendChild(Pagination({
-                page,
-                totalPages,
-                onPage: (p) => {
-                    const cur = store.get().search;
-                    if (!cur.detail) return;
-                    store.update({
-                        search: { ...cur, detail: { ...cur.detail, mvsPage: p } },
-                    });
-                },
-            }));
-        }
     }
 
     function renderArtistDetail(detail) {
@@ -1505,7 +1473,7 @@ export function SearchView(ctx) {
                         const cur = store.get().search;
                         store.update({
                             filter: { ...store.get().filter, [playlistFilterKey]: tree },
-                            search: cur.detail ? { ...cur, detail: { ...cur.detail, page: 1 } } : cur,
+                            search: cur.detail ? { ...cur, detail: { ...cur.detail } } : cur,
                         });
                         store.persist();
                         if (tree && treeHasDynamicField(tree) && detail.tracks) {
@@ -1557,14 +1525,9 @@ export function SearchView(ctx) {
             }
         }
 
-        const perPage = store.get().settings.perPage;
-        const totalPages = Math.max(1, Math.ceil(sourceTracks.length / perPage));
-        const page = Math.min(Math.max(1, detail.page || 1), totalPages);
-        const start = (page - 1) * perPage;
         const isMosaic = store.get().settings.songView === 'mosaic' && sourceTracks.length >= 30;
-        const slice = isMosaic ? sourceTracks : sourceTracks.slice(start, start + perPage);
 
-        store.setVisibleTracks(slice);
+        store.setVisibleTracks(sourceTracks);
         store.setAllTracks(detail.tracks);
         store.setFilteredTracks(sourceTracks);
 
@@ -1578,32 +1541,19 @@ export function SearchView(ctx) {
         } else {
             const list = el('div', { class: 'song-list' + (isAlbum ? ' song-list--album-tracks' : '') });
             if (!isAlbum) maybeAddDetailHeader(list);
-            slice.forEach((song, i) => {
+            mountVirtualSongs(list, sourceTracks, (song, i) => {
                 const rowHandlers = songRowHandlers(song, ctx);
                 if (isAlbum) {
                     rowHandlers.viewOverride = 'tile';
                     rowHandlers.showIndex = true;
-                    rowHandlers.index = start + i + 1;
+                    rowHandlers.index = i + 1;
                     rowHandlers.showDuration = true;
                 }
-                list.appendChild(SongRow(song, rowHandlers));
+                return SongRow(song, rowHandlers);
             });
             root.appendChild(list);
         }
 
-        if (!isMosaic && totalPages > 1) {
-            root.appendChild(Pagination({
-                page,
-                totalPages,
-                onPage: (p) => {
-                    const cur = store.get().search;
-                    if (!cur.detail) return;
-                    store.update({
-                        search: { ...cur, detail: { ...cur.detail, page: p } },
-                    });
-                },
-            }));
-        }
     }
 
     const SEARCH_TABS = [
@@ -1642,6 +1592,7 @@ export function SearchView(ctx) {
 
     let tabsEl = null;
     let bodyEl = null;
+    let loadMoreObserver = null;
 
     function ensureShell() {
         if (tabsEl) return;
@@ -1697,7 +1648,7 @@ export function SearchView(ctx) {
         if (filterBtn) filterBtn.style.display = type === '1' ? '' : 'none';
     }
 
-    function renderItems(items, typeKey) {
+    function renderItems(items, typeKey, virtual = false) {
         let listClass = 'song-list';
         if (typeKey === '1000') listClass += ' song-list--playlist';
         else if (typeKey === '10') listClass += ' song-list--album';
@@ -1719,21 +1670,21 @@ export function SearchView(ctx) {
 
         const list = el('div', { class: listClass });
         if (typeKey === '1') maybeAddDetailHeader(list);
-        const visibleTracks = [];
+        const visibleTracks = typeKey === '1' ? sourceItems : [];
 
-        for (const item of sourceItems) {
+        const renderItem = (item) => {
             if (typeKey === '100') {
-                list.appendChild(ArtistCard(item, {
+                return ArtistCard(item, {
                     onOpen: () => openArtistDetail(item),
-                }));
+                });
             } else if (typeKey === '10' || typeKey === '1000') {
-                list.appendChild(CollectionCard(item, {
+                return CollectionCard(item, {
                     onOpen: () => openDetail(item._type, collectionMeta(item)),
                     ctx,
                     preview: typeKey === '1000',
-                }));
+                });
             } else if (typeKey === '1004') {
-                list.appendChild(MvCard(item, {
+                return MvCard(item, {
                     ctx,
                     onOpen: () => {
                         const hash = '#/mv/' + encodeURIComponent(item.id);
@@ -1741,11 +1692,15 @@ export function SearchView(ctx) {
                             window.location.hash = hash;
                         }
                     },
-                }));
+                });
             } else {
-                list.appendChild(SongRow(item, songRowHandlers(item, ctx)));
-                visibleTracks.push(item);
+                return SongRow(item, songRowHandlers(item, ctx));
             }
+        };
+        if (virtual) {
+            mountVirtualSongs(list, sourceItems, renderItem, { selectable: typeKey === '1' });
+        } else {
+            for (const item of sourceItems) list.appendChild(renderItem(item));
         }
 
         return { list, visibleTracks };
@@ -1776,7 +1731,7 @@ export function SearchView(ctx) {
                 section.appendChild(LoadingState(`正在搜索${label}…`));
             } else if (r.error) {
                 section.appendChild(ErrorState(r.error, () => {
-                    ctx.searchActions.loadType(search.keyword, key, 1);
+                    ctx.searchActions.loadType(search.keyword, key);
                 }));
             } else if (!r.items.length) {
                 section.appendChild(EmptyState(`没有找到相关${label}`, 'search'));
@@ -1802,15 +1757,15 @@ export function SearchView(ctx) {
         const typeKey = search.type;
         const r = search.results[typeKey];
 
-        if (!r || r.loading) {
+        if (!r || (r.loading && !r.items.length)) {
             host.appendChild(LoadingState('正在搜索…'));
             store.setVisibleTracks([]);
             return;
         }
 
-        if (r.error) {
+        if (r.error && !r.items.length) {
             host.appendChild(ErrorState(r.error, () => {
-                ctx.searchActions.loadType(search.keyword, typeKey, 1);
+                ctx.searchActions.loadType(search.keyword, typeKey);
             }));
             store.setVisibleTracks([]);
             return;
@@ -1828,21 +1783,27 @@ export function SearchView(ctx) {
             totalEl.textContent = `共获取到 ${total} 个结果`;
         }
 
-        const { list, visibleTracks } = renderItems(r.items, typeKey);
+        const { list, visibleTracks } = renderItems(r.items, typeKey, true);
         host.appendChild(list);
         store.setVisibleTracks(visibleTracks);
         store.setAllTracks(visibleTracks);
         store.setFilteredTracks(visibleTracks);
-
-        const perPage = store.get().settings.perPage;
-        const totalPages = total > 0 ? Math.ceil(total / perPage) : 0;
-        if (totalPages > 1) {
-            host.appendChild(Pagination({
-                page: r.page || 1,
-                totalPages,
-                onPage: (p) => ctx.searchActions.loadType(search.keyword, typeKey, p),
-            }));
+        if (r.loading) {
+            host.appendChild(LoadingState('正在加载更多…'));
+        } else if (r.error) {
+            host.appendChild(ErrorState(r.error, () => ctx.searchActions.loadType(search.keyword, typeKey, true)));
+        } else if (r.hasMore) {
+            const sentinel = el('div', { style: { height: '1px' } });
+            host.appendChild(sentinel);
+            const observer = new IntersectionObserver((entries) => {
+                if (!sentinel.isConnected || !entries.some((entry) => entry.isIntersecting)) return;
+                observer.disconnect();
+                ctx.searchActions.loadType(search.keyword, typeKey, true);
+            }, { root: document.getElementById('content-area'), rootMargin: '0px 0px 320px 0px' });
+            loadMoreObserver = observer;
+            observer.observe(sentinel);
         }
+
     }
 
     function render() {
@@ -1852,6 +1813,8 @@ export function SearchView(ctx) {
         const wikiMap = state.wikiMap;
         const songView = state.settings.songView;
         if (search === lastSearch && filter === lastFilter && wikiMap === lastWikiMap && songView === lastSongView) return;
+        loadMoreObserver?.disconnect();
+        loadMoreObserver = null;
         lastSearch = search;
         lastFilter = filter;
         lastWikiMap = wikiMap;
@@ -1901,12 +1864,17 @@ export function SearchView(ctx) {
         const totalEl = tabsEl.querySelector('.search-tabs__total');
         if (totalEl) totalEl.textContent = '';
         syncTabs(search.type);
+        const scroller = document.getElementById('content-area');
+        const scrollTop = scroller?.scrollTop;
         bodyEl.innerHTML = '';
 
         if (search.type === '0') {
             renderAggregate(search, bodyEl);
         } else {
             renderSingleType(search, bodyEl);
+            if (scroller && scrollTop > 0) requestAnimationFrame(() => {
+                if (store.get().search === search && root.isConnected) scroller.scrollTop = scrollTop;
+            });
         }
     }
 
@@ -1915,6 +1883,7 @@ export function SearchView(ctx) {
     return {
         node: root,
         destroy: () => {
+            loadMoreObserver?.disconnect();
             if (homeInstance) {
                 homeInstance.destroy?.();
                 homeInstance = null;
@@ -1933,7 +1902,6 @@ export function LikedView(ctx, options = {}) {
     let tracks = [];
     let loading = false;
     let loadError = null;
-    let page = 1;
     let loaded = false;
 
     async function loadTracks(uid) {
@@ -1955,7 +1923,6 @@ export function LikedView(ctx, options = {}) {
             tracks = all;
             loaded = true;
             loading = false;
-            page = 1;
             render();
         } catch (err) {
             loadError = err.message || '加载失败';
@@ -2094,14 +2061,9 @@ export function LikedView(ctx, options = {}) {
             return;
         }
 
-        const perPage = state.settings.perPage;
-        const totalPages = Math.max(1, Math.ceil(sourceTracks.length / perPage));
-        const currentPage = Math.min(Math.max(1, page), totalPages);
-        const start = (currentPage - 1) * perPage;
         const isMosaic = store.get().settings.songView === 'mosaic' && sourceTracks.length >= 30;
-        const slice = isMosaic ? sourceTracks : sourceTracks.slice(start, start + perPage);
 
-        store.setVisibleTracks(slice);
+        store.setVisibleTracks(sourceTracks);
         store.setAllTracks(tracks);
         store.setFilteredTracks(sourceTracks);
 
@@ -2114,22 +2076,10 @@ export function LikedView(ctx, options = {}) {
         } else {
             const list = el('div', { class: 'song-list' });
             maybeAddDetailHeader(list);
-            for (const song of slice) {
-                list.appendChild(SongRow(song, songRowHandlers(song, ctx)));
-            }
+            mountVirtualSongs(list, sourceTracks, (song) => SongRow(song, songRowHandlers(song, ctx)));
             root.appendChild(list);
         }
 
-        if (!isMosaic && totalPages > 1) {
-            root.appendChild(Pagination({
-                page: currentPage,
-                totalPages,
-                onPage: (p) => {
-                    page = p;
-                    render();
-                },
-            }));
-        }
     }
 
     let lastFilter = null;
@@ -2164,7 +2114,6 @@ export function LikedView(ctx, options = {}) {
             loadError = null;
             render();
         } else if (filterChanged) {
-            page = 1;
             render();
         } else if (wikiChanged || songViewChanged) {
             render();
@@ -2204,21 +2153,9 @@ export function QueueView(ctx) {
 
         if (find()) return;
 
-        const perPage = store.get().settings.perPage;
-        const filtered = store.get().filteredTracks || [];
-        let pos = -1;
-        for (let i = 0; i < filtered.length; i++) {
-            if (String(filtered[i].id) === id) { pos = i; break; }
-        }
-        if (pos < 0) return;
-        const targetPage = Math.floor(pos / perPage) + 1;
-        store.update({ queuePage: targetPage });
-        let attempts = 0;
-        const retry = () => {
-            if (find()) return;
-            if (attempts++ < 20) setTimeout(retry, 50);
-        };
-        setTimeout(retry, 60);
+        const list = songListEl.__virtualList;
+        const index = list?.items.findIndex((entry) => entry.index === cur.currentIndex) ?? -1;
+        if (index >= 0) list.scrollToIndex(index);
     }
 
     const searchWrap = el('div', { class: 'view-search' });
@@ -2232,7 +2169,7 @@ export function QueueView(ctx) {
         value: store.get().queueSearch || '',
     });
     searchInput.addEventListener('input', (e) => {
-        store.update({ queueSearch: e.target.value, queuePage: 1 });
+        store.update({ queueSearch: e.target.value });
     });
     searchInputWrap.appendChild(searchIcon);
     searchInputWrap.appendChild(searchInput);
@@ -2253,7 +2190,6 @@ export function QueueView(ctx) {
             onApply: (tree) => {
                 store.update({
                     filter: { ...store.get().filter, queue: tree },
-                    queuePage: 1,
                 });
                 store.persist();
                 if (tree && treeHasDynamicField(tree)) {
@@ -2304,7 +2240,6 @@ export function QueueView(ctx) {
         if (!ok) return;
         store.update({
             queue: { ...store.get().queue, tracks: [], currentIndex: -1, isPlaying: false, currentTime: 0, duration: 0 },
-            queuePage: 1,
         });
         player.audio.pause();
         player.audio.removeAttribute('src');
@@ -2318,16 +2253,12 @@ export function QueueView(ctx) {
     root.appendChild(listHost);
 
     const songListEl = el('div', { class: 'song-list' });
-    const paginationHost = el('div');
     listHost.appendChild(songListEl);
-    listHost.appendChild(paginationHost);
 
     let lastTracks = null;
     let lastIndex = -1;
     let lastPlaying = null;
     let lastSearch = null;
-    let lastPage = null;
-    let lastPerPage = null;
     let lastFilter = null;
     let lastWikiMap = null;
     let gestures = null;
@@ -2336,8 +2267,6 @@ export function QueueView(ctx) {
         const state = store.get();
         const q = state.queue;
         const search = state.queueSearch || '';
-        const page = state.queuePage || 1;
-        const perPage = state.settings.perPage;
 
         if (searchInput.value !== search) searchInput.value = search;
 
@@ -2354,8 +2283,6 @@ export function QueueView(ctx) {
             q.currentIndex === lastIndex &&
             q.isPlaying === lastPlaying &&
             search === lastSearch &&
-            page === lastPage &&
-            perPage === lastPerPage &&
             filter === lastFilter &&
             state.wikiMap === lastWikiMap
         ) return;
@@ -2364,13 +2291,11 @@ export function QueueView(ctx) {
         lastIndex = q.currentIndex;
         lastPlaying = q.isPlaying;
         lastSearch = search;
-        lastPage = page;
-        lastPerPage = perPage;
         lastFilter = filter;
         lastWikiMap = state.wikiMap;
 
+        songListEl.__virtualList?.destroy();
         songListEl.innerHTML = '';
-        paginationHost.innerHTML = '';
 
         if (!q.tracks.length) {
             const emptyEl = EmptyState('队列为空', 'list');
@@ -2403,16 +2328,12 @@ export function QueueView(ctx) {
             return;
         }
 
-        const totalPages = Math.max(1, Math.ceil(items.length / perPage));
-        const currentPage = Math.min(Math.max(1, page), totalPages);
-        const start = (currentPage - 1) * perPage;
-        const slice = items.slice(start, start + perPage);
 
-        store.setVisibleTracks(slice.map((it) => it.song));
+        store.setVisibleTracks(items.map((it) => it.song));
         store.setAllTracks(q.tracks);
         store.setFilteredTracks(items.map((it) => it.song));
 
-        for (const { song, index } of slice) {
+        mountVirtualSongs(songListEl, items, ({ song, index }) => {
             const row = SongRow(song, songRowHandlers(song, ctx, {
                 hidePlayNextMenu: true,
                 onPlay: () => player.playAt(index),
@@ -2432,8 +2353,8 @@ export function QueueView(ctx) {
                 if (ref) ref.insertAdjacentElement('afterend', idxEl);
                 else row.appendChild(idxEl);
             }
-            songListEl.appendChild(row);
-        }
+            return row;
+        }, { getIndex: (entry) => entry.index });
 
         if (!gestures) {
             gestures = attachListGestures(songListEl, {
@@ -2442,13 +2363,6 @@ export function QueueView(ctx) {
             });
         }
 
-        if (totalPages > 1) {
-            paginationHost.appendChild(Pagination({
-                page: currentPage,
-                totalPages,
-                onPage: (p) => store.update({ queuePage: p }),
-            }));
-        }
     }
 
     function removeAt(index) {
@@ -2462,7 +2376,6 @@ export function QueueView(ctx) {
             player.audio.removeAttribute('src');
             store.update({
                 queue: { ...q, tracks: [], currentIndex: -1, isPlaying: false, currentTime: 0, duration: 0 },
-                queuePage: 1,
             });
             store.persist();
             return;
@@ -2514,7 +2427,6 @@ export function MyFavoritesView(ctx) {
     let loadError = null;
     let loaded = false;
     let likedInstance = null;
-    const pages = { artists: 1, created: 1, collected: 1 };
 
     const tabsEl = el('div', { class: 'search-tabs' });
     const tabsNav = el('div', { class: 'search-tabs__nav' });
@@ -2613,9 +2525,6 @@ export function MyFavoritesView(ctx) {
 
             loaded = true;
             loading = false;
-            pages.artists = 1;
-            pages.created = 1;
-            pages.collected = 1;
             render();
         } catch (err) {
             loadError = err.message || '加载失败';
@@ -2708,7 +2617,6 @@ export function MyFavoritesView(ctx) {
 
         bodyEl.innerHTML = '';
 
-        const perPage = store.get().settings.perPage;
         let items;
         let emptyText;
         let emptyIcon;
@@ -2743,27 +2651,11 @@ export function MyFavoritesView(ctx) {
 
         const list = el('div', { class: listClass });
 
-        const totalPages = Math.max(1, Math.ceil(items.length / perPage));
-        const page = Math.min(Math.max(1, pages[activeTab] || 1), totalPages);
-        const start = (page - 1) * perPage;
-        const slice = items.slice(start, start + perPage);
 
-        for (const item of slice) {
-            list.appendChild(isArtistTab ? renderArtistCard(item) : renderPlaylistCard(item));
-        }
+        mountVirtualSongs(list, items, isArtistTab ? renderArtistCard : renderPlaylistCard, { selectable: false });
 
         bodyEl.appendChild(list);
 
-        if (totalPages > 1) {
-            bodyEl.appendChild(Pagination({
-                page,
-                totalPages,
-                onPage: (p) => {
-                    pages[activeTab] = p;
-                    renderTab();
-                },
-            }));
-        }
     }
 
     function render() {
@@ -3197,7 +3089,27 @@ function openQuickDownloadSettingsModal(ctx) {
 
     {
         const group = el('div', { class: 'setting-group' });
-        group.appendChild(el('div', { class: 'setting-label', text: '代理' }));
+        group.appendChild(el('div', { class: 'setting-label', text: '歌词翻译保存方式' }));
+        const defs = [
+            { id: 'inline', label: '原文后追加' },
+            { id: 'linebreak', label: '翻译换行' },
+        ];
+        const opts = el('div', { class: 'ena-radio-group' });
+        for (const def of defs) {
+            const input = el('input', { type: 'radio', name: 'quick-dl-lyric-translation' });
+            input.checked = (get().lyricTranslationMode || 'inline') === def.id;
+            input.addEventListener('change', () => {
+                if (input.checked) patchSettings({ lyricTranslationMode: def.id });
+            });
+            opts.appendChild(el('label', { class: 'ena-radio' },
+                input, el('span', { class: 'dot' }), el('span', { text: def.label })));
+        }
+        group.appendChild(opts);
+        body.appendChild(group);
+    }
+
+    {
+        const group = el('div', { class: 'setting-group' });
         const cb = el('input', { type: 'checkbox' });
         cb.checked = !!get().downloadProxy;
         cb.addEventListener('change', () => {
@@ -3239,7 +3151,7 @@ export function DownloadsView(ctx) {
         value: store.get().downloadsSearch || '',
     });
     searchInput.addEventListener('input', (e) => {
-        store.update({ downloadsSearch: e.target.value, downloadsPage: 1 });
+        store.update({ downloadsSearch: e.target.value });
     });
     searchInputWrap.appendChild(searchIcon);
     searchInputWrap.appendChild(searchInput);
@@ -3267,7 +3179,6 @@ export function DownloadsView(ctx) {
             onApply: (tree) => {
                 store.update({
                     filter: { ...store.get().filter, downloads: tree },
-                    downloadsPage: 1,
                 });
                 store.persist();
                 if (tree && treeHasDynamicField(tree)) {
@@ -3296,7 +3207,6 @@ export function DownloadsView(ctx) {
         const downloads = state.downloads.filter((d) => !ids.has(d.id));
         store.update({
             downloads,
-            downloadsPage: 1,
             selection: state.selection.filter((s) => !ids.has(s.id)),
         });
         store.persist();
@@ -3307,7 +3217,7 @@ export function DownloadsView(ctx) {
     clearBtn.addEventListener('click', async () => {
         const ok = await confirmDialog('确定清空下载列表吗？');
         if (!ok) return;
-        store.update({ downloads: [], downloadsPage: 1 });
+        store.update({ downloads: [] });
         store.persist();
     });
     toolbar.appendChild(clearBtn);
@@ -3318,14 +3228,10 @@ export function DownloadsView(ctx) {
     root.appendChild(listHost);
 
     const songListEl = el('div', { class: 'song-list' });
-    const paginationHost = el('div');
     listHost.appendChild(songListEl);
-    listHost.appendChild(paginationHost);
 
     let lastDownloads = null;
     let lastSearch = null;
-    let lastPage = null;
-    let lastPerPage = null;
     let lastFilter = null;
     let lastWikiMap = null;
     let gestures = null;
@@ -3349,6 +3255,8 @@ export function DownloadsView(ctx) {
             Toast('没有可下载的内容，请检查歌曲的下载设置', 'warning', 2400);
             return;
         }
+
+        if (!(await confirmLargeZipBatch(expandedCount))) return;
 
         const quality = store.get().settings.downloadQuality;
         const mode = store.get().settings.downloadMode;
@@ -3390,6 +3298,7 @@ export function DownloadsView(ctx) {
 
         try {
             if (expanded.length >= 2) {
+                if (!(await confirmLargeZipBatch(expanded.length))) return;
                 Toast(`已开始下载 ${expanded.length} 个任务，可在任务面板查看进度`, 'info', 2400);
                 if (mode === 'stream') {
                     await downloader.downloadBatchToDisk([song], quality);
@@ -3660,8 +3569,6 @@ export function DownloadsView(ctx) {
     function render() {
         const state = store.get();
         const search = state.downloadsSearch || '';
-        const page = state.downloadsPage || 1;
-        const perPage = state.settings.perPage;
 
         if (searchInput.value !== search) searchInput.value = search;
 
@@ -3680,8 +3587,6 @@ export function DownloadsView(ctx) {
         if (
             state.downloads === lastDownloads &&
             search === lastSearch &&
-            page === lastPage &&
-            perPage === lastPerPage &&
             filter === lastFilter &&
             state.wikiMap === lastWikiMap &&
             expandedKey === lastExpandedBundles
@@ -3689,14 +3594,12 @@ export function DownloadsView(ctx) {
 
         lastDownloads = state.downloads;
         lastSearch = search;
-        lastPage = page;
-        lastPerPage = perPage;
         lastFilter = filter;
         lastWikiMap = state.wikiMap;
         lastExpandedBundles = expandedKey;
 
+        songListEl.__virtualList?.destroy();
         songListEl.innerHTML = '';
-        paginationHost.innerHTML = '';
 
         if (!state.downloads.length) {
             const emptyEl = EmptyState('下载列表为空', 'download');
@@ -3742,12 +3645,8 @@ export function DownloadsView(ctx) {
             seqNumbers.set(d.id, seq);
         }
 
-        const totalPages = Math.max(1, Math.ceil(plainSongs.length / perPage));
-        const currentPage = Math.min(Math.max(1, page), totalPages);
-        const start = (currentPage - 1) * perPage;
-        const slice = plainSongs.slice(start, start + perPage);
 
-        const visibleTracks = [...bundles.flatMap((b) => (search ? (b.tracks || []).filter((t) => matchSearch(t, search)) : (b.tracks || []))), ...slice];
+        const visibleTracks = [...bundles.flatMap((b) => (search ? (b.tracks || []).filter((t) => matchSearch(t, search)) : (b.tracks || []))), ...plainSongs];
         store.setVisibleTracks(visibleTracks);
         store.setAllTracks(state.downloads);
         store.setFilteredTracks(filtered);
@@ -3759,7 +3658,7 @@ export function DownloadsView(ctx) {
             songListEl.appendChild(renderBundleRow(bundle, visibleInner));
         }
 
-        for (const song of slice) {
+        mountVirtualSongs(songListEl, plainSongs, (song) => {
             const row = SongRow(song, {
                 ctx,
                 selectable: true,
@@ -3785,8 +3684,8 @@ export function DownloadsView(ctx) {
                 if (ref) ref.insertAdjacentElement('afterend', idxEl);
                 else row.appendChild(idxEl);
             }
-            songListEl.appendChild(row);
-        }
+            return row;
+        }, { getIndex: (song) => seqNumbers.get(song.id) - 1 });
 
         if (!gestures) {
             gestures = attachListGestures(songListEl, {
@@ -3800,13 +3699,6 @@ export function DownloadsView(ctx) {
             });
         }
 
-        if (totalPages > 1) {
-            paginationHost.appendChild(Pagination({
-                page: currentPage,
-                totalPages,
-                onPage: (p) => store.update({ downloadsPage: p }),
-            }));
-        }
     }
 
     const unsubscribe = store.subscribe(render);
@@ -4708,8 +4600,6 @@ export function SettingsView(ctx) {
     const lyricSaveModeInputs = new Map();
     const mvDirModeInputs = new Map();
 
-    let perPageLabel = null;
-    let perPageRange = null;
     let playProxyInput = null;
     let downloadProxyInput = null;
     let apiProxyInput = null;
@@ -4723,6 +4613,7 @@ export function SettingsView(ctx) {
     let namingFormatInput = null;
     let seqCbInput = null;
     let seqFormatGroup = null;
+    let seqStartInput = null;
     const seqFormatInputs = new Map();
     const themeModeInputs = new Map();
 
@@ -4777,8 +4668,66 @@ export function SettingsView(ctx) {
 
         const hintEl = el('div', { class: 'setting-hint' });
         group.appendChild(hintEl);
+        const customEl = el('div', { class: 'theme-custom-settings' });
+        group.appendChild(customEl);
 
         const tm = ctx.themeManager;
+
+        function buildThemeControl(def, value) {
+            const wrap = el('div', { class: 'setting-subgroup' });
+            wrap.appendChild(el('div', { class: 'setting-sublabel', text: def.label || def.key }));
+            if (def.type === 'image') {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = 'image/*';
+                input.addEventListener('change', () => {
+                    const file = input.files && input.files[0];
+                    if (!file) return;
+                    if (!file.type.startsWith('image/') || file.size > 4 * 1024 * 1024) {
+                        Toast('图片必须是图片文件且不超过 4MB', 'warning', 2400);
+                        input.value = '';
+                        return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = () => tm.updateThemeSettings({ [def.key]: String(reader.result || '') });
+                    reader.readAsDataURL(file);
+                });
+                wrap.appendChild(input);
+                if (value) {
+                    const clear = el('button', { class: 'ena-btn ena-btn--sm', type: 'button', text: '清除背景图片' });
+                    clear.addEventListener('click', () => { input.value = ''; tm.updateThemeSettings({ [def.key]: '' }); });
+                    wrap.appendChild(clear);
+                }
+            } else {
+                const input = document.createElement('input');
+                input.type = def.type;
+                if (def.type === 'number') {
+                    if (def.min !== undefined) input.min = String(def.min);
+                    if (def.max !== undefined) input.max = String(def.max);
+                    if (def.step !== undefined) input.step = String(def.step);
+                    input.value = String(value ?? def.default ?? '');
+                } else if (def.type === 'boolean') {
+                    input.checked = !!value;
+                } else {
+                    input.value = String(value ?? def.default ?? '');
+                }
+                input.addEventListener('change', () => tm.updateThemeSettings({ [def.key]: def.type === 'number' ? Number(input.value) : def.type === 'boolean' ? input.checked : input.value }));
+                wrap.appendChild(input);
+            }
+            if (def.description) wrap.appendChild(el('div', { class: 'setting-hint', text: def.description }));
+            return wrap;
+        }
+
+        function rebuildCustomSettings() {
+            customEl.innerHTML = '';
+            if (!tm || !tm.manifest) return;
+            const meta = tm.getThemeMeta(tm.currentThemeId);
+            const defs = Array.isArray(meta && meta.settings) ? meta.settings.filter((def) => def && ['number', 'boolean', 'image', 'text', 'color'].includes(def.type)) : [];
+            if (!defs.length) return;
+            customEl.appendChild(el('div', { class: 'setting-sublabel', text: '主题设置' }));
+            const values = tm.getThemeSettings(tm.currentThemeId);
+            for (const def of defs) customEl.appendChild(buildThemeControl(def, values[def.key]));
+        }
 
         function rebuild() {
             grid.innerHTML = '';
@@ -4787,6 +4736,7 @@ export function SettingsView(ctx) {
                 return;
             }
             hintEl.textContent = '';
+            rebuildCustomSettings();
             const current = tm.currentThemeId;
             for (const meta of tm.manifest.themes) {
                 const card = el('button', {
@@ -4886,32 +4836,6 @@ export function SettingsView(ctx) {
         const settings = store.get().settings;
         root.innerHTML = '';
 
-        const perPageGroup = el('div', { class: 'setting-group' });
-        perPageLabel = el('div', {
-            class: 'setting-label',
-            text: `每页显示数量：${settings.perPage}`,
-        });
-        perPageRange = el('input', {
-            type: 'range',
-            class: 'ena-range',
-            min: '20',
-            max: '100',
-            step: '10',
-            value: String(settings.perPage),
-        });
-        perPageRange.addEventListener('input', (e) => {
-            const val = Number(e.target.value);
-            perPageLabel.textContent = `每页显示数量：${val}`;
-        });
-        perPageRange.addEventListener('change', (e) => {
-            const val = Number(e.target.value);
-            store.update({ settings: { ...store.get().settings, perPage: val } });
-            store.persist();
-        });
-        perPageGroup.appendChild(perPageLabel);
-        perPageGroup.appendChild(perPageRange);
-        root.appendChild(perPageGroup);
-
         root.appendChild(buildThemeGroup());
         root.appendChild(buildAppearanceGroup());
 
@@ -4934,6 +4858,30 @@ export function SettingsView(ctx) {
                 store.persist();
             },
         }));
+
+        const lyricTranslationGroup = el('div', { class: 'setting-group' });
+        lyricTranslationGroup.appendChild(el('div', { class: 'setting-label', text: '歌词翻译保存方式' }));
+        const lyricTranslationOptions = el('div', { class: 'ena-radio-group' });
+        for (const option of [{ id: 'inline', label: '原文后追加' }, { id: 'linebreak', label: '翻译换行' }]) {
+            const input = el('input', { type: 'radio', name: 'settings-lyric-translation-mode' });
+            input.checked = (settings.lyricTranslationMode || 'inline') === option.id;
+            input.addEventListener('change', () => {
+                if (!input.checked) return;
+                store.update({ settings: { ...store.get().settings, lyricTranslationMode: option.id } });
+                store.persist();
+            });
+            lyricTranslationOptions.appendChild(el('label', { class: 'ena-radio' },
+                input,
+                el('span', { class: 'dot' }),
+                el('span', { text: option.label })
+            ));
+        }
+        lyricTranslationGroup.appendChild(lyricTranslationOptions);
+        lyricTranslationGroup.appendChild(el('div', {
+            class: 'setting-hint',
+            text: '仅在勾选下载歌词翻译时生效'
+        }));
+        root.appendChild(lyricTranslationGroup);
 
         const proxyGroup = el('div', { class: 'setting-group' });
         proxyGroup.appendChild(el('div', { class: 'setting-label', text: '代理设置' }));
@@ -5160,6 +5108,7 @@ export function SettingsView(ctx) {
                 store.update({ settings: { ...store.get().settings, batchFilenameSeq: v } });
                 store.persist();
                 if (seqFormatGroup) seqFormatGroup.classList.toggle('is-disabled', !v);
+                if (seqStartInput) seqStartInput.disabled = !v;
             },
         });
         seqCbInput = seqCb.input;
@@ -5192,6 +5141,23 @@ export function SettingsView(ctx) {
         }
         seqFormatGroup = fmtOptions;
         formatGroup.appendChild(fmtOptions);
+
+        formatGroup.appendChild(el('div', { class: 'setting-sublabel', text: '序号起始编号' }));
+        seqStartInput = el('input', {
+            type: 'number',
+            class: 'ena-input setting-seq-start-input',
+            min: '1',
+            step: '1',
+            value: String(normalizeSeqStart(settings.batchFilenameSeqStart)),
+        });
+        seqStartInput.addEventListener('change', () => {
+            const n = normalizeSeqStart(seqStartInput.value);
+            seqStartInput.value = String(n);
+            store.update({ settings: { ...store.get().settings, batchFilenameSeqStart: n } });
+            store.persist();
+        });
+        seqStartInput.disabled = !settings.batchFilenameSeq;
+        formatGroup.appendChild(seqStartInput);
         root.appendChild(formatGroup);
         const categoryGroup = el('div', { class: 'setting-group' });
         categoryGroup.appendChild(el('div', { class: 'setting-label', text: '批量下载分类方式' }));
@@ -5252,14 +5218,6 @@ export function SettingsView(ctx) {
     function sync() {
         const settings = store.get().settings;
 
-        if (perPageLabel) {
-            const text = `每页显示数量：${settings.perPage}`;
-            if (perPageLabel.textContent !== text) perPageLabel.textContent = text;
-        }
-        if (perPageRange && document.activeElement !== perPageRange) {
-            const val = String(settings.perPage);
-            if (perPageRange.value !== val) perPageRange.value = val;
-        }
 
         for (const [id, input] of qualityInputs) {
             const want = id === settings.quality;
@@ -5350,6 +5308,13 @@ export function SettingsView(ctx) {
         }
         if (seqFormatGroup) {
             seqFormatGroup.classList.toggle('is-disabled', !settings.batchFilenameSeq);
+        }
+        if (seqStartInput) {
+            const want = String(normalizeSeqStart(settings.batchFilenameSeqStart));
+            if (document.activeElement !== seqStartInput && seqStartInput.value !== want) {
+                seqStartInput.value = want;
+            }
+            seqStartInput.disabled = !settings.batchFilenameSeq;
         }
 
         for (const [id, input] of batchCategoryInputs) {
