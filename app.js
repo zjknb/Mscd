@@ -23,7 +23,7 @@ import {
     runWikiForTracks,
     openConditionSelect,
 } from './src/views.js';
-import { Toast, closeAllMenus, AccountButton, openModal, icon, confirmDialog, Dropdown, shareSong, openShareCardModal, openAboutModal, shouldShowAbout, SongRow, renderArtistInto } from './src/components.js';
+import { Toast, closeAllMenus, AccountButton, openModal, icon, confirmDialog, Dropdown, shareSong, openShareCardModal, openAboutModal, shouldShowAbout, SongRow, renderArtistInto, syncCommitUnreadDot } from './src/components.js';
 import { initRouter } from './src/router.js';
 import { initWikiProgressUI, getAllWiki, collectWikiOptions } from './src/wiki.js';
 import { initPlaybackView } from './src/playback-view.js';
@@ -1678,6 +1678,7 @@ function bindAccountButton() {
     });
 
     render();
+    syncCommitUnreadDot();
     store.subscribe((state) => {
         const current = state.account;
         const currentMode = state.settings.themeMode || 'auto';
@@ -1692,7 +1693,7 @@ function bindSongViewAttr() {
     function sync(state) {
         const contentEl = document.getElementById('content-area');
         if (!contentEl) return;
-        const isCardView = state.view === 'search' || state.view === 'myfavorites';
+        const isCardView = state.view === 'search' || state.view === 'myfavorites' || state.view === 'toplists';
         const sv = isCardView ? (state.settings.songView || 'tile') : 'tile';
         if (contentEl.dataset.songView !== sv) contentEl.dataset.songView = sv;
     }
@@ -1702,7 +1703,7 @@ function bindSongViewAttr() {
 function bindSilentWiki() {
     let lastKey = '';
     store.subscribe((state) => {
-        if (state.view !== 'search' && state.view !== 'myfavorites') {
+        if (state.view !== 'search' && state.view !== 'myfavorites' && state.view !== 'toplists') {
             lastKey = '';
             return;
         }
